@@ -1,3 +1,11 @@
+## [0.4.0] - 2026-12-22
+
+### Added
+- Support de rotation de clés Ed25519 via trousseau JSON (`load_ed25519_keyring`, `--ed25519-keyring`, `--ed25519-key-id`) dans `bundle.py` et `cli.py`.
+- Rejet fail-closed des clés révoquées (`status == "revoked"` ou `revoked_at` renseigné) et des empreintes absentes du trousseau.
+- Tests unitaires dédiés dans `quorix/tests/test_bundle.py` (`active`, `retired`, `revoked`, doublons).
+- Guide d'audit RSSI (`docs/RSSI_AUDIT_GUIDE.md`) avec procédures `--archive` et rotation Ed25519.
+
 # Changelog
 
 ## [0.3.0] - 2026-12-22
