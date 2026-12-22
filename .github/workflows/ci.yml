@@ -39,4 +39,4 @@ jobs:
         run: python3 -m pip install "cryptography>=41.0"
 
       - name: Run bundle Ed25519 tests
-        run: PYTHONPATH=quorix/src python3 -m unittest -v quorix.tests.test_bundle
+        run: (cd quorix && PYTHONPATH=src python3 -m unittest -v tests/test_bundle.py)
