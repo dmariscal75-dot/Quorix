@@ -200,3 +200,88 @@ class TestQuorixBundleEd25519(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 _load_crypto()
         self.assertIn("quorix[crypto]", str(ctx.exception))
+
+    def test_cli_export_and_verify_bundle_ed25519(self):
+        if not self._has_crypto():
+            self.skipTest("cryptography non installé (extra quorix[crypto])")
+
+        import os
+        import subprocess
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[2]
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(repo_root / "quorix" / "src")
+
+        priv_pem, pub_pem = self._generate_ed25519_keypair()
+        _, other_pub_pem = self._generate_ed25519_keypair()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "run"
+            archive = root / "signed.tar.gz"
+            priv_path = root / "ed25519_priv.pem"
+            pub_path = root / "ed25519_pub.pem"
+            other_pub_path = root / "ed25519_other_pub.pem"
+
+            self._create_nominal_run(run_dir)
+            priv_path.write_bytes(priv_pem)
+            pub_path.write_bytes(pub_pem)
+            other_pub_path.write_bytes(other_pub_pem)
+
+            export_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "quorix.cli",
+                    "export-bundle",
+                    str(run_dir),
+                    "--out",
+                    str(archive),
+                    "--ed25519-private-key",
+                    str(priv_path),
+                ],
+                cwd=str(repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(export_proc.returncode, 0, msg=export_proc.stderr or export_proc.stdout)
+            self.assertIn("quorix-bundle-v2", export_proc.stdout)
+
+            verify_ok = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "quorix.cli",
+                    "verify-bundle",
+                    str(archive),
+                    "--ed25519-public-key",
+                    str(pub_path),
+                ],
+                cwd=str(repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(verify_ok.returncode, 0, msg=verify_ok.stderr or verify_ok.stdout)
+
+            verify_bad = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "quorix.cli",
+                    "verify-bundle",
+                    str(archive),
+                    "--ed25519-public-key",
+                    str(other_pub_path),
+                ],
+                cwd=str(repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(verify_bad.returncode, 0)
