@@ -64,7 +64,10 @@ def main() -> None:
         print(f"Rapport écrit : {write_report(args.dir, args.out)}" if args.out else render_report(args.dir), end="")
 
 
+    # TODO: vérifier le nom du sous-parser export-bundle
     elif args.command == "export-bundle":
+        ed_priv_pem = getattr(args, "ed25519_private_key", None)
+        ed_priv_bytes = Path(ed_priv_pem).read_bytes() if ed_priv_pem else None
         meta = export_bundle(args.dir, args.out, hmac_secret=args.hmac_key, require_valid_run=not args.allow_unverified)
         print(json.dumps(meta, indent=2, ensure_ascii=False))
     elif args.command == "verify-bundle":
