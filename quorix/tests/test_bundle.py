@@ -285,3 +285,136 @@ class TestQuorixBundleEd25519(unittest.TestCase):
                 check=False,
             )
             self.assertNotEqual(verify_bad.returncode, 0)
+
+
+class TestQuorixBundleEd25519Keyring(unittest.TestCase):
+    @staticmethod
+    def _create_nominal_run(run_dir: Path) -> None:
+        from quorix import ModelObservation, finalize_extraction_run
+
+        obs = [
+            ModelObservation("ocr", "paddle", "primary", {"total": 250.0}, 0.96),
+            ModelObservation("llm", "gemini", "verifier", {"total": 250.0}, 0.95),
+        ]
+        finalize_extraction_run(
+            run_dir,
+            run_id="keyring-test",
+            observations=obs,
+            rule_checks={"amount_match": "PASS"},
+        )
+
+    @staticmethod
+    def _generate_keypair():
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        priv = Ed25519PrivateKey.generate()
+        priv_pem = priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("ascii")
+        pub_pem = priv.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode("ascii")
+        return priv_pem, pub_pem
+
+    def _has_crypto(self) -> bool:
+        try:
+            import cryptography  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    def test_keyring_accepts_active_and_retired_rejects_revoked_and_unknown(self):
+        if not self._has_crypto():
+            self.skipTest("cryptography non installé (extra quorix[crypto])")
+
+        import json
+        from quorix import export_bundle, load_ed25519_keyring, verify_bundle
+        from quorix.bundle import _pubkey_sha256
+
+        priv_active, pub_active = self._generate_keypair()
+        priv_retired, pub_retired = self._generate_keypair()
+        priv_revoked, pub_revoked = self._generate_keypair()
+        _, pub_unknown = self._generate_keypair()
+
+        fp_active = _pubkey_sha256(pub_active)
+        fp_retired = _pubkey_sha256(pub_retired)
+        fp_revoked = _pubkey_sha256(pub_revoked)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            keyring_path = root / "keyring.json"
+            keyring_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "keys": [
+                            {"key_id": "k-active", "public_key_pem": pub_active, "status": "active"},
+                            {"key_id": "k-retired", "public_key_pem": pub_retired, "status": "retired"},
+                            {
+                                "key_id": "k-revoked",
+                                "public_key_pem": pub_revoked,
+                                "status": "revoked",
+                                "revoked_at": "2026-12-01T00:00:00Z",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            keyring = load_ed25519_keyring(keyring_path)
+            self.assertIn(fp_active, keyring)
+            self.assertIn(fp_retired, keyring)
+            self.assertIn(fp_revoked, keyring)
+
+            run_dir = root / "run"
+            self._create_nominal_run(run_dir)
+
+            # 1. Clé active
+            arc_active = root / "active.tar.gz"
+            meta_active = export_bundle(
+                run_dir, arc_active, ed25519_private_key_pem=priv_active, ed25519_key_id="k-active"
+            )
+            self.assertEqual(meta_active["ed25519_key_id"], "k-active")
+            res_active = verify_bundle(arc_active, ed25519_keyring=keyring)
+            self.assertTrue(res_active.valid, msg=res_active.errors)
+
+            # 2. Clé retired (rotation passée)
+            arc_retired = root / "retired.tar.gz"
+            export_bundle(run_dir, arc_retired, ed25519_private_key_pem=priv_retired, ed25519_key_id="k-retired")
+            res_retired = verify_bundle(arc_retired, ed25519_keyring=keyring)
+            self.assertTrue(res_retired.valid, msg=res_retired.errors)
+
+            # 3. Clé revoked
+            arc_revoked = root / "revoked.tar.gz"
+            export_bundle(run_dir, arc_revoked, ed25519_private_key_pem=priv_revoked, ed25519_key_id="k-revoked")
+            res_revoked = verify_bundle(arc_revoked, ed25519_keyring=keyring)
+            self.assertFalse(res_revoked.valid)
+            self.assertIn("Clé publique Ed25519 révoquée dans le trousseau", res_revoked.errors)
+
+            # 4. Clé absente du trousseau
+            keyring_without_active = {k: v for k, v in keyring.items() if k != fp_active}
+            res_missing = verify_bundle(arc_active, ed25519_keyring=keyring_without_active)
+            self.assertFalse(res_missing.valid)
+            self.assertIn("Clé publique Ed25519 absente du trousseau", res_missing.errors)
+
+            # 5. Doublon rejeté par load_ed25519_keyring
+            dup_path = root / "dup.json"
+            dup_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "keys": [
+                            {"key_id": "a", "public_key_pem": pub_unknown, "status": "active"},
+                            {"key_id": "b", "public_key_pem": pub_unknown, "status": "retired"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                load_ed25519_keyring(dup_path)

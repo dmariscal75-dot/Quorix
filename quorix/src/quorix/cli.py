@@ -2,7 +2,7 @@ import argparse
 import json
 import sys
 
-from .bundle import export_bundle, verify_bundle
+from .bundle import export_bundle, load_ed25519_keyring, verify_bundle
 from .diff import diff_runs
 from .ledger import append_event, init_run, verify_run
 from .report import render_report, write_report
@@ -40,11 +40,14 @@ def main() -> None:
     p_exp.add_argument("--hmac-key")
     p_exp.add_argument("--allow-unverified", action="store_true")
     p_exp.add_argument("--ed25519-private-key", type=Path, default=None, help="Chemin vers la clé privée Ed25519 (PEM)")
+    p_exp.add_argument("--ed25519-key-id", default=None, help="Identifiant optionnel de clé Ed25519")
 
     p_vb = sub.add_parser("verify-bundle", help="Vérifie un bundle scellé")
     p_vb.add_argument("--archive", required=True)
     p_vb.add_argument("--hmac-key")
-    p_vb.add_argument("--ed25519-public-key", type=Path, default=None, help="Chemin vers la clé publique Ed25519 (PEM)")
+    ed_group = p_vb.add_mutually_exclusive_group()
+    ed_group.add_argument("--ed25519-public-key", type=Path, default=None, help="Chemin vers la clé publique Ed25519 (PEM)")
+    ed_group.add_argument("--ed25519-keyring", type=Path, default=None, help="Chemin vers le trousseau JSON Ed25519")
 
     args = parser.parse_args()
 
@@ -73,15 +76,18 @@ def main() -> None:
             args.out,
             hmac_secret=args.hmac_key,
             ed25519_private_key_pem=ed_priv_bytes,
+            ed25519_key_id=args.ed25519_key_id,
             require_valid_run=not args.allow_unverified,
         )
         print(json.dumps(meta, indent=2, ensure_ascii=False))
     elif args.command == "verify-bundle":
         ed_pub_bytes = args.ed25519_public_key.read_bytes() if args.ed25519_public_key else None
+        keyring = load_ed25519_keyring(args.ed25519_keyring) if args.ed25519_keyring else None
         res = verify_bundle(
             args.archive,
             hmac_secret=args.hmac_key,
             ed25519_public_key_pem=ed_pub_bytes,
+            ed25519_keyring=keyring,
         )
         print("QUORIX BUNDLE: OK" if res.valid else "QUORIX BUNDLE: FAILED")
         for err in res.errors:

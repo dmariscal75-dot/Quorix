@@ -4,6 +4,7 @@ import hmac
 import json
 import tarfile
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,19 @@ def _load_crypto():
     return InvalidSignature, serialization, Ed25519PrivateKey, Ed25519PublicKey
 
 
+def _pubkey_sha256(public_key_pem: bytes | str) -> str:
+    _, serialization, _, Ed25519PublicKey = _load_crypto()
+    pem_bytes = public_key_pem.encode("utf-8") if isinstance(public_key_pem, str) else public_key_pem
+    key = serialization.load_pem_public_key(pem_bytes)
+    if not isinstance(key, Ed25519PublicKey):
+        raise ValueError("La clé fournie n'est pas une clé publique Ed25519.")
+    pub_der = key.public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return _sha256_bytes(pub_der)
+
+
 def _sign_ed25519(private_key_pem: bytes | str, payload_hash: str) -> tuple[str, str]:
     _, serialization, Ed25519PrivateKey, _ = _load_crypto()
     pem_bytes = private_key_pem.encode("utf-8") if isinstance(private_key_pem, str) else private_key_pem
@@ -66,11 +80,37 @@ def _verify_ed25519(public_key_pem: bytes | str, payload_hash: str, sig_b64: str
         return False
 
 
+def load_ed25519_keyring(keyring_path: str | Path) -> dict[str, dict[str, Any]]:
+    data = json.loads(Path(keyring_path).read_text(encoding="utf-8"))
+    entries = data.get("keys") if isinstance(data, Mapping) else None
+    if not isinstance(entries, list):
+        raise ValueError("Format de trousseau Ed25519 invalide : 'keys' doit être une liste.")
+
+    indexed: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise ValueError("Entrée de trousseau invalide.")
+        pem = entry.get("public_key_pem")
+        if not pem:
+            raise ValueError("Entrée de trousseau sans 'public_key_pem'.")
+        fp = entry.get("sha256") or _pubkey_sha256(pem)
+        if fp in indexed:
+            raise ValueError(f"Empreinte dupliquée dans le trousseau Ed25519 : {fp}")
+        indexed[fp] = {
+            "key_id": entry.get("key_id"),
+            "public_key_pem": pem,
+            "status": entry.get("status", "active"),
+            "revoked_at": entry.get("revoked_at"),
+        }
+    return indexed
+
+
 def export_bundle(
     run_dir: str | Path,
     out_archive: str | Path,
     hmac_secret: str | None = None,
     ed25519_private_key_pem: bytes | str | None = None,
+    ed25519_key_id: str | None = None,
     require_valid_run: bool = True,
 ) -> dict[str, Any]:
     source = Path(run_dir)
@@ -106,6 +146,7 @@ def export_bundle(
         "hmac_alg": "HMAC-SHA256" if hmac_secret else None,
         "hmac_sha256": _sign_hmac(hmac_secret, payload_hash) if hmac_secret else None,
         "ed25519_alg": "Ed25519" if ed_sig_b64 else None,
+        "ed25519_key_id": ed25519_key_id if ed_sig_b64 else None,
         "ed25519_pubkey_sha256": ed_pub_fp,
         "ed25519_sig_b64": ed_sig_b64,
     }
@@ -132,9 +173,16 @@ def verify_bundle(
     archive_path: str | Path,
     hmac_secret: str | None = None,
     ed25519_public_key_pem: bytes | str | None = None,
+    ed25519_keyring: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> BundleVerification:
     archive = Path(archive_path)
     errors: list[str] = []
+
+    if ed25519_public_key_pem is not None and ed25519_keyring is not None:
+        return BundleVerification(
+            False,
+            ["Options mutuellement exclusives : fournir soit une clé publique Ed25519, soit un trousseau."],
+        )
 
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
@@ -176,13 +224,22 @@ def verify_bundle(
             errors.append("Clé HMAC fournie mais bundle non signé")
 
         ed_sig = bundle_meta.get("ed25519_sig_b64")
+        ed_fp = bundle_meta.get("ed25519_pubkey_sha256")
         if ed_sig is not None:
-            if not ed25519_public_key_pem:
+            if ed25519_keyring is not None:
+                entry = ed25519_keyring.get(ed_fp or "")
+                if not entry:
+                    errors.append("Clé publique Ed25519 absente du trousseau")
+                elif entry.get("status") == "revoked" or entry.get("revoked_at"):
+                    errors.append("Clé publique Ed25519 révoquée dans le trousseau")
+                elif not _verify_ed25519(entry["public_key_pem"], computed_payload, ed_sig):
+                    errors.append("Signature Ed25519 invalide")
+            elif not ed25519_public_key_pem:
                 errors.append("Signature Ed25519 présente mais aucune clé publique fournie")
             elif not _verify_ed25519(ed25519_public_key_pem, computed_payload, ed_sig):
                 errors.append("Signature Ed25519 invalide")
-        elif ed25519_public_key_pem is not None:
-            errors.append("Clé publique Ed25519 fournie mais bundle non signé")
+        elif ed25519_public_key_pem is not None or ed25519_keyring is not None:
+            errors.append("Clé publique ou trousseau Ed25519 fourni mais bundle non signé")
 
         run_ok, run_errors = verify_run(stage)
         if not run_ok:
