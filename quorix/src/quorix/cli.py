@@ -1,0 +1,57 @@
+import argparse
+import json
+import sys
+
+from .diff import diff_runs
+from .ledger import append_event, init_run, verify_run
+from .report import render_report, write_report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="quorix", description="Audit ledger multi-modèle IA & documents")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init-run", help="Initialise un run Quorix")
+    p_init.add_argument("--dir", required=True)
+    p_init.add_argument("--run-id", required=True)
+    p_init.add_argument("--threshold", type=float, default=0.85)
+    p_init.add_argument("--require-multi-model", action="store_true")
+
+    p_append = sub.add_parser("append-event", help="Ajoute un événement au journal")
+    p_append.add_argument("--dir", required=True)
+    p_append.add_argument("--type", required=True)
+    p_append.add_argument("--data", required=True)
+
+    p_verify = sub.add_parser("verify", help="Vérifie l'intégrité et les politiques d'un run")
+    p_verify.add_argument("--dir", required=True)
+
+    p_diff = sub.add_parser("diff", help="Compare deux runs Quorix")
+    p_diff.add_argument("--left", required=True)
+    p_diff.add_argument("--right", required=True)
+
+    p_report = sub.add_parser("report", help="Génère un rapport d'audit Markdown")
+    p_report.add_argument("--dir", required=True)
+    p_report.add_argument("--out")
+
+    args = parser.parse_args()
+
+    if args.command == "init-run":
+        print(json.dumps(init_run(args.dir, args.run_id, args.threshold, args.require_multi_model), indent=2, ensure_ascii=False))
+    elif args.command == "append-event":
+        print(json.dumps(append_event(args.dir, args.type, json.loads(args.data)), indent=2, ensure_ascii=False))
+    elif args.command == "verify":
+        ok, errors = verify_run(args.dir)
+        print("QUORIX VERIFY: OK" if ok else "QUORIX VERIFY: FAILED")
+        for err in errors:
+            print(f" - {err}")
+        sys.exit(0 if ok else 1)
+    elif args.command == "diff":
+        res = diff_runs(args.left, args.right)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        sys.exit(0 if res["identical"] else 2)
+    elif args.command == "report":
+        print(f"Rapport écrit : {write_report(args.dir, args.out)}" if args.out else render_report(args.dir), end="")
+
+
+if __name__ == "__main__":
+    main()
