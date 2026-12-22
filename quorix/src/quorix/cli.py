@@ -39,10 +39,12 @@ def main() -> None:
     p_exp.add_argument("--out", required=True)
     p_exp.add_argument("--hmac-key")
     p_exp.add_argument("--allow-unverified", action="store_true")
+    p_exp.add_argument("--ed25519-private-key", type=Path, default=None, help="Chemin vers la clé privée Ed25519 (PEM)")
 
     p_vb = sub.add_parser("verify-bundle", help="Vérifie un bundle scellé")
     p_vb.add_argument("--archive", required=True)
     p_vb.add_argument("--hmac-key")
+    p_vb.add_argument("--ed25519-public-key", type=Path, default=None, help="Chemin vers la clé publique Ed25519 (PEM)")
 
     args = parser.parse_args()
 
@@ -64,14 +66,23 @@ def main() -> None:
         print(f"Rapport écrit : {write_report(args.dir, args.out)}" if args.out else render_report(args.dir), end="")
 
 
-    # TODO: vérifier le nom du sous-parser export-bundle
     elif args.command == "export-bundle":
-        ed_priv_pem = getattr(args, "ed25519_private_key", None)
-        ed_priv_bytes = Path(ed_priv_pem).read_bytes() if ed_priv_pem else None
-        meta = export_bundle(args.dir, args.out, hmac_secret=args.hmac_key, require_valid_run=not args.allow_unverified)
+        ed_priv_bytes = args.ed25519_private_key.read_bytes() if args.ed25519_private_key else None
+        meta = export_bundle(
+            args.dir,
+            args.out,
+            hmac_secret=args.hmac_key,
+            ed25519_private_key_pem=ed_priv_bytes,
+            require_valid_run=not args.allow_unverified,
+        )
         print(json.dumps(meta, indent=2, ensure_ascii=False))
     elif args.command == "verify-bundle":
-        res = verify_bundle(args.archive, hmac_secret=args.hmac_key)
+        ed_pub_bytes = args.ed25519_public_key.read_bytes() if args.ed25519_public_key else None
+        res = verify_bundle(
+            args.archive,
+            hmac_secret=args.hmac_key,
+            ed25519_public_key_pem=ed_pub_bytes,
+        )
         print("QUORIX BUNDLE: OK" if res.valid else "QUORIX BUNDLE: FAILED")
         for err in res.errors:
             print(f" - {err}")
