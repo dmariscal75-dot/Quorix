@@ -2,6 +2,7 @@ import argparse
 import json
 import sys
 
+from .bundle import export_bundle, verify_bundle
 from .diff import diff_runs
 from .ledger import append_event, init_run, verify_run
 from .report import render_report, write_report
@@ -33,6 +34,16 @@ def main() -> None:
     p_report.add_argument("--dir", required=True)
     p_report.add_argument("--out")
 
+    p_exp = sub.add_parser("export-bundle", help="Exporte un run scellé en .tar.gz")
+    p_exp.add_argument("--dir", required=True)
+    p_exp.add_argument("--out", required=True)
+    p_exp.add_argument("--hmac-key")
+    p_exp.add_argument("--allow-unverified", action="store_true")
+
+    p_vb = sub.add_parser("verify-bundle", help="Vérifie un bundle scellé")
+    p_vb.add_argument("--archive", required=True)
+    p_vb.add_argument("--hmac-key")
+
     args = parser.parse_args()
 
     if args.command == "init-run":
@@ -51,6 +62,17 @@ def main() -> None:
         sys.exit(0 if res["identical"] else 2)
     elif args.command == "report":
         print(f"Rapport écrit : {write_report(args.dir, args.out)}" if args.out else render_report(args.dir), end="")
+
+
+    elif args.command == "export-bundle":
+        meta = export_bundle(args.dir, args.out, hmac_secret=args.hmac_key, require_valid_run=not args.allow_unverified)
+        print(json.dumps(meta, indent=2, ensure_ascii=False))
+    elif args.command == "verify-bundle":
+        res = verify_bundle(args.archive, hmac_secret=args.hmac_key)
+        print("QUORIX BUNDLE: OK" if res.valid else "QUORIX BUNDLE: FAILED")
+        for err in res.errors:
+            print(f" - {err}")
+        sys.exit(0 if res.valid else 1)
 
 
 if __name__ == "__main__":
