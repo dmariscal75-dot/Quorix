@@ -418,3 +418,106 @@ class TestQuorixBundleEd25519Keyring(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 load_ed25519_keyring(dup_path)
+
+
+    def test_cli_export_and_verify_ed25519_keyring(self):
+        if not self._has_crypto():
+            self.skipTest("cryptography non installé (extra quorix[crypto])")
+
+        import json
+        import os
+        import subprocess
+        import sys
+
+        priv_active, pub_active = self._generate_keypair()
+        priv_revoked, pub_revoked = self._generate_keypair()
+
+        env = os.environ.copy()
+        src_path = str(Path(__file__).resolve().parents[1] / "src")
+        env["PYTHONPATH"] = src_path + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "run"
+            self._create_nominal_run(run_dir)
+
+            priv_active_path = root / "active_priv.pem"
+            priv_active_path.write_text(priv_active, encoding="utf-8")
+            priv_revoked_path = root / "revoked_priv.pem"
+            priv_revoked_path.write_text(priv_revoked, encoding="utf-8")
+
+            keyring_path = root / "keyring.json"
+            keyring_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "keys": [
+                            {"key_id": "k-cli-active", "public_key_pem": pub_active, "status": "active"},
+                            {
+                                "key_id": "k-cli-revoked",
+                                "public_key_pem": pub_revoked,
+                                "status": "revoked",
+                                "revoked_at": "2026-12-01T00:00:00Z",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. Export CLI avec --ed25519-key-id (clé active)
+            arc_active = root / "cli_active.tar.gz"
+            exp_ok = subprocess.run(
+                [
+                    sys.executable, "-m", "quorix.cli", "export-bundle",
+                    "--dir", str(run_dir),
+                    "--out", str(arc_active),
+                    "--ed25519-private-key", str(priv_active_path),
+                    "--ed25519-key-id", "k-cli-active",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(exp_ok.returncode, 0, msg=exp_ok.stderr or exp_ok.stdout)
+
+            # 2. Vérification CLI avec --ed25519-keyring (clé active -> OK)
+            ver_ok = subprocess.run(
+                [
+                    sys.executable, "-m", "quorix.cli", "verify-bundle",
+                    "--archive", str(arc_active),
+                    "--ed25519-keyring", str(keyring_path),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ver_ok.returncode, 0, msg=ver_ok.stderr or ver_ok.stdout)
+
+            # 3. Export + vérification CLI avec clé révoquée -> rejet fail-closed
+            arc_revoked = root / "cli_revoked.tar.gz"
+            subprocess.run(
+                [
+                    sys.executable, "-m", "quorix.cli", "export-bundle",
+                    "--dir", str(run_dir),
+                    "--out", str(arc_revoked),
+                    "--ed25519-private-key", str(priv_revoked_path),
+                    "--ed25519-key-id", "k-cli-revoked",
+                ],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            ver_revoked = subprocess.run(
+                [
+                    sys.executable, "-m", "quorix.cli", "verify-bundle",
+                    "--archive", str(arc_revoked),
+                    "--ed25519-keyring", str(keyring_path),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(ver_revoked.returncode, 0)
+            self.assertIn("révoquée", ver_revoked.stdout + ver_revoked.stderr)
