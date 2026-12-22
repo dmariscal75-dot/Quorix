@@ -3,4 +3,4 @@ from .consensus import evaluate_consensus
 from .diff import diff_runs
 from .ledger import append_event, init_run, verify_run
 from .report import render_report, write_report
-from .bundle import BundleVerification, export_bundle, verify_bundle
+from .bundle import BundleVerification, export_bundle, load_ed25519_keyring, verify_bundle
