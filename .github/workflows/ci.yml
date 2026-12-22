@@ -23,3 +23,20 @@ jobs:
         env:
           PYTHONPATH: src
         run: python3 -m unittest discover -s tests -v
+
+  test-crypto:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install cryptography extra
+        run: python3 -m pip install "cryptography>=41.0"
+
+      - name: Run bundle Ed25519 tests
+        run: PYTHONPATH=quorix/src python3 -m unittest -v quorix.tests.test_bundle
