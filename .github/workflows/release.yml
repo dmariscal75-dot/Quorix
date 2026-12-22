@@ -30,6 +30,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Build source archive and SHA-256 checksum
+        run: |
+          mkdir -p dist
+          ARCHIVE="dist/quorix-${{ github.ref_name }}.tar.gz"
+          tar --exclude="__pycache__" --exclude="*.pyc" -czf "$ARCHIVE" -C . quorix
+          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          files: |
+            dist/quorix-${{ github.ref_name }}.tar.gz
+            dist/quorix-${{ github.ref_name }}.tar.gz.sha256
