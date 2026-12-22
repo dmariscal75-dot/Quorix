@@ -37,3 +37,9 @@ Comportement *fail-closed* : rejet systématique (code non nul) si l'archive est
 - **Signature Ed25519 / HMAC invalide** : vérifier `ed25519_pubkey_sha256` ou la version de secret ; si concordant, traiter comme altération.
 - **Absence de `cryptography`** : installer `cryptography>=41.0` (`quorix[crypto]`) dans l'environnement d'audit.
 - **Rupture de chaîne `events.jsonl`** : invalider le run, geler le pipeline et ouvrir un ticket sécurité.
+## 5. Rotation de clés Ed25519 (`--ed25519-key-id` et `--ed25519-keyring`)
+
+Trousseau JSON (`keyring.json`) indexé par empreinte SHA-256 : `active` et `retired` sont acceptés, `revoked` (ou `revoked_at` renseigné) est rejeté en fail-closed.
+
+- Export : `PYTHONPATH=quorix/src python3 -m quorix.cli export-bundle --dir /chemin/vers/run --out /chemin/vers/bundle.tar.gz --ed25519-private-key /chemin/vers/ed25519_priv.pem --ed25519-key-id 2026-q4`
+- Vérification : `PYTHONPATH=quorix/src python3 -m quorix.cli verify-bundle --archive /chemin/vers/bundle.tar.gz --ed25519-keyring /chemin/vers/keyring.json`
