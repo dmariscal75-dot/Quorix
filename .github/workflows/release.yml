@@ -35,7 +35,8 @@ jobs:
           mkdir -p dist
           ARCHIVE="dist/quorix-${{ github.ref_name }}.tar.gz"
           tar --exclude="__pycache__" --exclude="*.pyc" -czf "$ARCHIVE" -C . quorix
-          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+          ARCHIVE_NAME="$(basename "$ARCHIVE")"
+          (cd dist && sha256sum "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256")
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
