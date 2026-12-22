@@ -87,3 +87,116 @@ class TestQuorixBundle(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestQuorixBundleEd25519(unittest.TestCase):
+    @staticmethod
+    def _create_nominal_run(run_dir: Path) -> None:
+        from quorix import ModelObservation, finalize_extraction_run
+
+        obs = [
+            ModelObservation("ocr", "paddle", "primary", {"total": 100.0}, 0.95),
+            ModelObservation("llm", "gemini", "verifier", {"total": 100.0}, 0.93),
+        ]
+        finalize_extraction_run(
+            run_dir,
+            run_id="ed25519-test",
+            observations=obs,
+            rule_checks={"amount_match": "PASS"},
+        )
+
+    @staticmethod
+    def _generate_ed25519_keypair():
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        priv = Ed25519PrivateKey.generate()
+        priv_pem = priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        pub_pem = priv.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        return priv_pem, pub_pem
+
+    def _has_crypto(self) -> bool:
+        try:
+            import cryptography  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    def test_ed25519_export_and_verify_valid(self):
+        if not self._has_crypto():
+            self.skipTest("cryptography non installé (extra quorix[crypto])")
+
+        from quorix import export_bundle, verify_bundle
+
+        priv_pem, pub_pem = self._generate_ed25519_keypair()
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            archive = Path(tmp) / "bundle.tar.gz"
+            self._create_nominal_run(run_dir)
+
+            meta = export_bundle(run_dir, archive, ed25519_private_key_pem=priv_pem)
+            self.assertEqual(meta["format"], "quorix-bundle-v2")
+            self.assertEqual(meta["ed25519_alg"], "Ed25519")
+            self.assertIsNotNone(meta["ed25519_pubkey_sha256"])
+
+            res = verify_bundle(archive, ed25519_public_key_pem=pub_pem)
+            self.assertTrue(res.valid, msg=res.errors)
+
+    def test_ed25519_rejects_wrong_public_key(self):
+        if not self._has_crypto():
+            self.skipTest("cryptography non installé (extra quorix[crypto])")
+
+        from quorix import export_bundle, verify_bundle
+
+        priv_pem, _ = self._generate_ed25519_keypair()
+        _, other_pub_pem = self._generate_ed25519_keypair()
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            archive = Path(tmp) / "bundle.tar.gz"
+            self._create_nominal_run(run_dir)
+
+            export_bundle(run_dir, archive, ed25519_private_key_pem=priv_pem)
+            res = verify_bundle(archive, ed25519_public_key_pem=other_pub_pem)
+            self.assertFalse(res.valid)
+            self.assertIn("Signature Ed25519 invalide", res.errors)
+
+    def test_ed25519_rejects_missing_public_key(self):
+        if not self._has_crypto():
+            self.skipTest("cryptography non installé (extra quorix[crypto])")
+
+        from quorix import export_bundle, verify_bundle
+
+        priv_pem, _ = self._generate_ed25519_keypair()
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            archive = Path(tmp) / "bundle.tar.gz"
+            self._create_nominal_run(run_dir)
+
+            export_bundle(run_dir, archive, ed25519_private_key_pem=priv_pem)
+            res = verify_bundle(archive)
+            self.assertFalse(res.valid)
+            self.assertIn("Signature Ed25519 présente mais aucune clé publique fournie", res.errors)
+
+    def test_ed25519_missing_cryptography_raises_runtime_error(self):
+        import builtins
+        from unittest import mock
+        from quorix.bundle import _load_crypto
+
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "cryptography" or name.startswith("cryptography."):
+                raise ImportError("simulated missing cryptography")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import):
+            with self.assertRaises(RuntimeError) as ctx:
+                _load_crypto()
+        self.assertIn("quorix[crypto]", str(ctx.exception))

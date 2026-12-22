@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -26,10 +27,50 @@ def _sign_hmac(secret: str, payload_hash: str) -> str:
     return hmac.new(secret.encode("utf-8"), payload_hash.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _load_crypto():
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+    except ImportError as exc:
+        raise RuntimeError(
+            "Le support Ed25519 nécessite l'extra optionnel 'quorix[crypto]' (cryptography)."
+        ) from exc
+    return InvalidSignature, serialization, Ed25519PrivateKey, Ed25519PublicKey
+
+
+def _sign_ed25519(private_key_pem: bytes | str, payload_hash: str) -> tuple[str, str]:
+    _, serialization, Ed25519PrivateKey, _ = _load_crypto()
+    pem_bytes = private_key_pem.encode("utf-8") if isinstance(private_key_pem, str) else private_key_pem
+    key = serialization.load_pem_private_key(pem_bytes, password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("La clé fournie n'est pas une clé privée Ed25519.")
+    sig = key.sign(payload_hash.encode("utf-8"))
+    pub_der = key.public_key().public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return base64.b64encode(sig).decode("ascii"), _sha256_bytes(pub_der)
+
+
+def _verify_ed25519(public_key_pem: bytes | str, payload_hash: str, sig_b64: str) -> bool:
+    InvalidSignature, serialization, _, Ed25519PublicKey = _load_crypto()
+    pem_bytes = public_key_pem.encode("utf-8") if isinstance(public_key_pem, str) else public_key_pem
+    key = serialization.load_pem_public_key(pem_bytes)
+    if not isinstance(key, Ed25519PublicKey):
+        return False
+    try:
+        key.verify(base64.b64decode(sig_b64.encode("ascii")), payload_hash.encode("utf-8"))
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
 def export_bundle(
     run_dir: str | Path,
     out_archive: str | Path,
     hmac_secret: str | None = None,
+    ed25519_private_key_pem: bytes | str | None = None,
     require_valid_run: bool = True,
 ) -> dict[str, Any]:
     source = Path(run_dir)
@@ -37,10 +78,8 @@ def export_bundle(
     if require_valid_run and not ok:
         raise ValueError(f"Run non conforme, export bloqué : {errors}")
 
-    manifest_path = source / "manifest.json"
-    events_path = source / "events.jsonl"
-    manifest_bytes = manifest_path.read_bytes()
-    events_bytes = events_path.read_bytes()
+    manifest_bytes = (source / "manifest.json").read_bytes()
+    events_bytes = (source / "events.jsonl").read_bytes()
     report_bytes = render_report(source).encode("utf-8")
 
     files_digests = {
@@ -53,35 +92,47 @@ def export_bundle(
         json.dumps(files_digests, sort_keys=True, separators=(",", ":")).encode("utf-8")
     )
 
+    ed_sig_b64 = None
+    ed_pub_fp = None
+    if ed25519_private_key_pem is not None:
+        ed_sig_b64, ed_pub_fp = _sign_ed25519(ed25519_private_key_pem, payload_hash)
+
     bundle_meta: dict[str, Any] = {
-        "format": "quorix-bundle-v1",
+        "format": "quorix-bundle-v2" if ed_sig_b64 else "quorix-bundle-v1",
         "run_id": manifest_obj.get("run_id"),
         "run_integrity_ok": ok,
         "files_sha256": files_digests,
         "payload_sha256": payload_hash,
         "hmac_alg": "HMAC-SHA256" if hmac_secret else None,
         "hmac_sha256": _sign_hmac(hmac_secret, payload_hash) if hmac_secret else None,
+        "ed25519_alg": "Ed25519" if ed_sig_b64 else None,
+        "ed25519_pubkey_sha256": ed_pub_fp,
+        "ed25519_sig_b64": ed_sig_b64,
     }
     bundle_bytes = (json.dumps(bundle_meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
     dest = Path(out_archive)
     dest.parent.mkdir(parents=True, exist_ok=True)
-
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        (stage / "manifest.json").write_bytes(manifest_bytes)
-        (stage / "events.jsonl").write_bytes(events_bytes)
-        (stage / "report.md").write_bytes(report_bytes)
-        (stage / "bundle.json").write_bytes(bundle_bytes)
-
+        for name, raw in (
+            ("manifest.json", manifest_bytes),
+            ("events.jsonl", events_bytes),
+            ("report.md", report_bytes),
+            ("bundle.json", bundle_bytes),
+        ):
+            (stage / name).write_bytes(raw)
         with tarfile.open(dest, "w:gz") as tar:
             for name in ("manifest.json", "events.jsonl", "report.md", "bundle.json"):
                 tar.add(stage / name, arcname=name)
-
     return bundle_meta
 
 
-def verify_bundle(archive_path: str | Path, hmac_secret: str | None = None) -> BundleVerification:
+def verify_bundle(
+    archive_path: str | Path,
+    hmac_secret: str | None = None,
+    ed25519_public_key_pem: bytes | str | None = None,
+) -> BundleVerification:
     archive = Path(archive_path)
     errors: list[str] = []
 
@@ -93,8 +144,7 @@ def verify_bundle(archive_path: str | Path, hmac_secret: str | None = None) -> B
         except Exception as exc:
             return BundleVerification(False, [f"Archive illisible : {exc}"])
 
-        required = ("manifest.json", "events.jsonl", "report.md", "bundle.json")
-        for name in required:
+        for name in ("manifest.json", "events.jsonl", "report.md", "bundle.json"):
             if not (stage / name).is_file():
                 errors.append(f"Fichier manquant dans le bundle : {name}")
         if errors:
@@ -102,11 +152,11 @@ def verify_bundle(archive_path: str | Path, hmac_secret: str | None = None) -> B
 
         bundle_meta = json.loads((stage / "bundle.json").read_text(encoding="utf-8"))
         expected_files = bundle_meta.get("files_sha256", {})
-
-        actual_files: dict[str, str] = {}
-        for name in ("manifest.json", "events.jsonl", "report.md"):
-            digest = _sha256_bytes((stage / name).read_bytes())
-            actual_files[name] = digest
+        actual_files = {
+            name: _sha256_bytes((stage / name).read_bytes())
+            for name in ("manifest.json", "events.jsonl", "report.md")
+        }
+        for name, digest in actual_files.items():
             if expected_files.get(name) != digest:
                 errors.append(f"Empreinte SHA-256 invalide pour {name}")
 
@@ -120,12 +170,19 @@ def verify_bundle(archive_path: str | Path, hmac_secret: str | None = None) -> B
         if sig is not None:
             if not hmac_secret:
                 errors.append("Signature HMAC présente mais aucune clé fournie")
-            else:
-                expected_sig = _sign_hmac(hmac_secret, computed_payload)
-                if not hmac.compare_digest(sig, expected_sig):
-                    errors.append("Signature HMAC-SHA256 invalide")
+            elif not hmac.compare_digest(sig, _sign_hmac(hmac_secret, computed_payload)):
+                errors.append("Signature HMAC-SHA256 invalide")
         elif hmac_secret:
             errors.append("Clé HMAC fournie mais bundle non signé")
+
+        ed_sig = bundle_meta.get("ed25519_sig_b64")
+        if ed_sig is not None:
+            if not ed25519_public_key_pem:
+                errors.append("Signature Ed25519 présente mais aucune clé publique fournie")
+            elif not _verify_ed25519(ed25519_public_key_pem, computed_payload, ed_sig):
+                errors.append("Signature Ed25519 invalide")
+        elif ed25519_public_key_pem is not None:
+            errors.append("Clé publique Ed25519 fournie mais bundle non signé")
 
         run_ok, run_errors = verify_run(stage)
         if not run_ok:

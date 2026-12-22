@@ -13,3 +13,6 @@ quorix = "quorix.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[project.optional-dependencies]
+crypto = ["cryptography>=41.0"]
