@@ -56,9 +56,12 @@ def run_demo(out_dir: Path | None = None) -> int:
         keyring_path.write_text(json.dumps(keyring, indent=2), encoding="utf-8")
 
         run_dir = base / "run-demo"
-        init_run(run_dir, run_id="demo-2026-12", threshold=2, require_multi_model=True)
-        append_event(run_dir, "model_vote", {"model": "m1", "decision": "approve"})
-        append_event(run_dir, "model_vote", {"model": "m2", "decision": "approve"})
+        init_run(run_dir, run_id="demo-2026-12", confidence_threshold=0.85, require_multi_model=True)
+        append_event(run_dir, "INGEST", {"source": "demo.pdf"})
+        append_event(run_dir, "MODEL_CALL", {"model": "m1", "decision": "approve", "confidence": 0.95})
+        append_event(run_dir, "MODEL_CALL", {"model": "m2", "decision": "approve", "confidence": 0.94})
+        append_event(run_dir, "CONSENSUS_CHECK", {"agreed": True, "decision": "approve"})
+        append_event(run_dir, "DECISION", {"status": "approve"})
 
         bundles: dict[str, Path] = {}
         for status in ("active", "retired", "revoked"):
