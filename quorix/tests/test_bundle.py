@@ -569,6 +569,12 @@ class TestVerifyBundleJsonFormat(unittest.TestCase):
             check=False,
         )
 
+    def _require_crypto(self) -> None:
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            self.skipTest("cryptography non installé (extra quorix[crypto])")
+
     def _init_and_export_ed25519_bundle(
         self,
         tmp_path: Path,
@@ -641,6 +647,7 @@ class TestVerifyBundleJsonFormat(unittest.TestCase):
         return archive, keyring_path
 
     def test_verify_bundle_json_valid_ed25519(self) -> None:
+        self._require_crypto()
         with tempfile.TemporaryDirectory() as td:
             tmp_path = Path(td)
             archive, keyring_path = self._init_and_export_ed25519_bundle(tmp_path, status="active")
@@ -654,6 +661,7 @@ class TestVerifyBundleJsonFormat(unittest.TestCase):
             self.assertEqual(payload["errors"], [])
 
     def test_verify_bundle_json_revoked_key_fails_closed(self) -> None:
+        self._require_crypto()
         with tempfile.TemporaryDirectory() as td:
             tmp_path = Path(td)
             archive, keyring_path = self._init_and_export_ed25519_bundle(tmp_path, status="revoked")
@@ -667,6 +675,7 @@ class TestVerifyBundleJsonFormat(unittest.TestCase):
             self.assertTrue(len(payload["errors"]) > 0)
 
     def test_verify_bundle_json_tampered_archive_fails(self) -> None:
+        self._require_crypto()
         with tempfile.TemporaryDirectory() as td:
             tmp_path = Path(td)
             archive, keyring_path = self._init_and_export_ed25519_bundle(tmp_path, status="active")
@@ -694,3 +703,65 @@ class TestVerifyBundleJsonFormat(unittest.TestCase):
             self.assertIs(payload["valid"], False)
             self.assertEqual(payload["archive"], str(tampered_archive))
             self.assertTrue(len(payload["errors"]) > 0)
+
+
+    def test_verify_bundle_json_hmac_valid_and_wrong_key(self) -> None:
+        repo_root, env = self._repo_root_and_env()
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            run_dir = tmp_path / "run"
+            archive = tmp_path / "hmac.tar.gz"
+            obs = [
+                ModelObservation("ocr", "paddle", "primary", {"total": 42.0}, 0.95),
+                ModelObservation("llm", "gemini", "verifier", {"total": 42.0}, 0.94),
+            ]
+            finalize_extraction_run(run_dir, "doc-hmac-json", obs, rule_checks={"ok": "PASS"})
+            export_bundle(run_dir, archive, hmac_secret="secret-rssi-2026")
+
+            ok_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "quorix.cli",
+                    "verify-bundle",
+                    "--archive",
+                    str(archive),
+                    "--hmac-key",
+                    "secret-rssi-2026",
+                    "--format",
+                    "json",
+                ],
+                cwd=str(repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_proc.returncode, 0, msg=ok_proc.stderr or ok_proc.stdout)
+            ok_payload = json.loads(ok_proc.stdout)
+            self.assertIs(ok_payload["valid"], True)
+            self.assertEqual(ok_payload["errors"], [])
+
+            bad_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "quorix.cli",
+                    "verify-bundle",
+                    "--archive",
+                    str(archive),
+                    "--hmac-key",
+                    "mauvaise-cle",
+                    "--format",
+                    "json",
+                ],
+                cwd=str(repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad_proc.returncode, 0)
+            bad_payload = json.loads(bad_proc.stdout)
+            self.assertIs(bad_payload["valid"], False)
+            self.assertTrue(len(bad_payload["errors"]) > 0)
