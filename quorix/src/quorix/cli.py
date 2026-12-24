@@ -7,6 +7,7 @@ from .diff import diff_runs
 from .ledger import append_event, init_run, verify_run
 from .report import render_report, write_report
 from pathlib import Path
+from .console import ConsoleConfig, run_server
 
 
 def main() -> None:
@@ -56,6 +57,10 @@ def main() -> None:
     p_exp.add_argument("--ed25519-key-id", default=None, help="Identifiant optionnel de clé Ed25519")
 
     p_vb = sub.add_parser("verify-bundle", help="Vérifie un bundle scellé")
+    p_console = sub.add_parser("console", help="Lance la console web locale en lecture seule")
+    p_console.add_argument("--runs-dir", type=Path, required=True)
+    p_console.add_argument("--host", default="127.0.0.1")
+    p_console.add_argument("--port", type=int, default=8765)
     p_vb.add_argument("--archive", required=True)
     p_vb.add_argument("--hmac-key")
     p_vb.add_argument(
@@ -161,5 +166,16 @@ def main() -> None:
         sys.exit(0 if res.valid else 1)
 
 
+    elif args.command == "console":
+        if not (1 <= args.port <= 65535):
+            print("ERREUR: --port doit être compris entre 1 et 65535", file=sys.stderr)
+            return
+        try:
+            run_server(ConsoleConfig(runs_dir=args.runs_dir, host=args.host, port=args.port))
+        except KeyboardInterrupt:
+            return
+        except OSError as exc:
+            print(f"ERREUR console: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
 if __name__ == "__main__":
     main()
