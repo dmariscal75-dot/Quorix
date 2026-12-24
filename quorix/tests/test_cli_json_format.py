@@ -101,6 +101,10 @@ class TestCliJsonFormat(unittest.TestCase):
         self.assertEqual(proc_text_diff.returncode, 2)
         self.assertIn("QUORIX DIFF: DIFFERENT", proc_text_diff.stdout)
 
+        missing_right = self.base / "missing-right"
+        proc_missing_diff = self._run_cli("diff", "--left", str(left_dir), "--right", str(missing_right), "--format", "json")
+        self.assertNotEqual(proc_missing_diff.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
