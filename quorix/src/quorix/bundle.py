@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+import posixpath
 import tarfile
 import tempfile
 from collections.abc import Mapping
@@ -169,6 +170,34 @@ def export_bundle(
     return bundle_meta
 
 
+
+
+def _validate_archive_member(member: tarfile.TarInfo) -> str | None:
+    name = member.name
+    if not name or name.startswith("/") or name.startswith("\\"):
+        return f"Chemin d'archive interdit: {name!r}"
+    norm = posixpath.normpath(name)
+    if norm in (".", "..") or norm.startswith("../") or "/../" in f"/{norm}/":
+        return f"Path traversal détecté dans l'archive: {name!r}"
+    if member.issym() or member.islnk():
+        return f"Lien symbolique ou hardlink interdit dans l'archive: {name!r}"
+    if not (member.isfile() or member.isdir()):
+        return f"Type d'entrée d'archive non autorisé: {name!r}"
+    return None
+
+
+def _validate_archive_members(archive_path: Path) -> list[str]:
+    errors: list[str] = []
+    try:
+        with tarfile.open(archive_path, "r:gz") as tf:
+            for member in tf.getmembers():
+                err = _validate_archive_member(member)
+                if err:
+                    errors.append(err)
+    except (OSError, tarfile.TarError) as exc:
+        errors.append(f"Archive tar.gz illisible ou corrompue: {exc}")
+    return errors
+
 def verify_bundle(
     archive_path: str | Path,
     hmac_secret: str | None = None,
@@ -183,6 +212,10 @@ def verify_bundle(
             False,
             ["Options mutuellement exclusives : fournir soit une clé publique Ed25519, soit un trousseau."],
         )
+
+    member_errors = _validate_archive_members(archive)
+    if member_errors:
+        return BundleVerification(False, member_errors)
 
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
