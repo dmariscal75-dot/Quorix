@@ -46,6 +46,12 @@ def main() -> None:
     p_vb = sub.add_parser("verify-bundle", help="Vérifie un bundle scellé")
     p_vb.add_argument("--archive", required=True)
     p_vb.add_argument("--hmac-key")
+    p_vb.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="Format de sortie (text ou json)",
+    )
     ed_group = p_vb.add_mutually_exclusive_group()
     ed_group.add_argument("--ed25519-public-key", type=Path, default=None, help="Chemin vers la clé publique Ed25519 (PEM)")
     ed_group.add_argument("--ed25519-keyring", type=Path, default=None, help="Chemin vers le trousseau JSON Ed25519")
@@ -82,17 +88,48 @@ def main() -> None:
         )
         print(json.dumps(meta, indent=2, ensure_ascii=False))
     elif args.command == "verify-bundle":
-        ed_pub_bytes = args.ed25519_public_key.read_bytes() if args.ed25519_public_key else None
-        keyring = load_ed25519_keyring(args.ed25519_keyring) if args.ed25519_keyring else None
-        res = verify_bundle(
-            args.archive,
-            hmac_secret=args.hmac_key,
-            ed25519_public_key_pem=ed_pub_bytes,
-            ed25519_keyring=keyring,
-        )
-        print("QUORIX BUNDLE: OK" if res.valid else "QUORIX BUNDLE: FAILED")
-        for err in res.errors:
-            print(f" - {err}")
+        try:
+            ed_pub_bytes = args.ed25519_public_key.read_bytes() if args.ed25519_public_key else None
+            keyring = load_ed25519_keyring(args.ed25519_keyring) if args.ed25519_keyring else None
+            res = verify_bundle(
+                args.archive,
+                hmac_secret=args.hmac_key,
+                ed25519_public_key_pem=ed_pub_bytes,
+                ed25519_keyring=keyring,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            if args.format == "json":
+                payload = {
+                    "valid": False,
+                    "archive": str(args.archive),
+                    "errors": [str(exc)],
+                }
+                print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+                sys.exit(1)
+            raise
+
+        if args.format == "json":
+            payload = {
+                "valid": bool(res.valid),
+                "archive": str(args.archive),
+                "errors": list(res.errors),
+            }
+            for attr in (
+                "bundle_format",
+                "format",
+                "payload_sha256",
+                "signature_mode",
+                "key_id",
+                "key_status",
+                "events_count",
+            ):
+                if hasattr(res, attr):
+                    payload[attr] = getattr(res, attr)
+            print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        else:
+            print("QUORIX BUNDLE: OK" if res.valid else "QUORIX BUNDLE: FAILED")
+            for err in res.errors:
+                print(f" - {err}")
         sys.exit(0 if res.valid else 1)
 
 
