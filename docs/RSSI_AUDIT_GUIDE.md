@@ -43,3 +43,10 @@ Trousseau JSON (`keyring.json`) indexé par empreinte SHA-256 : `active` et `ret
 
 - Export : `PYTHONPATH=quorix/src python3 -m quorix.cli export-bundle --dir /chemin/vers/run --out /chemin/vers/bundle.tar.gz --ed25519-private-key /chemin/vers/ed25519_priv.pem --ed25519-key-id 2026-q4`
 - Vérification : `PYTHONPATH=quorix/src python3 -m quorix.cli verify-bundle --archive /chemin/vers/bundle.tar.gz --ed25519-keyring /chemin/vers/keyring.json`
+## Sortie JSON et intégration CI/SIEM (`--format json`)
+
+`verify-bundle` accepte `--format json` (défaut : `text`) et reste **fail-closed** (code `1`, JSON valide sur `stdout`, `valid: false`, motifs dans `errors`).
+
+- **Path traversal / chemins absolus** : rejet des entrées commençant par `/` ou `\` ou contenant `..`.
+- **Liens et entrées spéciales** : rejet des symlinks, hardlinks, FIFOs et devices.
+- **Hors manifeste** : seuls `manifest.json`, `events.jsonl`, `report.md` et `bundle.json` sont acceptés.
