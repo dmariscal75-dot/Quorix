@@ -30,6 +30,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify tag matches package version
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          EXPECTED="${TAG#v}"
+          PYPROJECT="quorix/pyproject.toml"
+          if [[ ! -f "$PYPROJECT" ]]; then
+            echo "ERROR: $PYPROJECT not found"
+            exit 1
+          fi
+          ACTUAL="$(python3 - "$PYPROJECT" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          data = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print(data["project"]["version"])
+          PY
+          )"
+          echo "Tag version: $EXPECTED | pyproject.toml version: $ACTUAL"
+          if [[ "$EXPECTED" != "$ACTUAL" ]]; then
+            echo "ERROR: Tag ($TAG) does not match $PYPROJECT version ($ACTUAL)"
+            exit 1
+          fi
       - name: Build source archive and SHA-256 checksum
         run: |
           mkdir -p dist
@@ -37,6 +59,21 @@ jobs:
           tar --exclude="__pycache__" --exclude="*.pyc" -czf "$ARCHIVE" -C . quorix
           ARCHIVE_NAME="$(basename "$ARCHIVE")"
           (cd dist && sha256sum "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256")
+      - name: Verify relative SHA-256 checksum
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ARCHIVE="quorix-${TAG}.tar.gz"
+          CHECKSUM="${ARCHIVE}.sha256"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          cp "dist/${ARCHIVE}" "dist/${CHECKSUM}" "$TMPDIR/"
+          cat "$TMPDIR/${CHECKSUM}"
+          if grep -q 'dist/' "$TMPDIR/${CHECKSUM}"; then
+            echo "ERROR: Checksum file must not contain dist/ prefix"
+            exit 1
+          fi
+          (cd "$TMPDIR" && sha256sum -c "$CHECKSUM")
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
