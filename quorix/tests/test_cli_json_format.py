@@ -75,6 +75,9 @@ class TestCliJsonFormat(unittest.TestCase):
         self.assertFalse(payload_missing["valid"])
         self.assertTrue(len(payload_missing["errors"]) > 0)
 
+        proc_missing_text = self._run_cli("verify", "--dir", str(missing_dir), "--format", "text")
+        self.assertNotEqual(proc_missing_text.returncode, 0)
+
     def test_diff_format_json_identical_and_different(self) -> None:
         left_dir = self._create_valid_run("run-left", decision="approve")
         right_same = left_dir
