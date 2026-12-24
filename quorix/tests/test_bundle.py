@@ -1,3 +1,7 @@
+import json
+import os
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -523,3 +527,170 @@ class TestQuorixBundleEd25519Keyring(unittest.TestCase):
             )
             self.assertNotEqual(ver_revoked.returncode, 0)
             self.assertIn("révoquée", ver_revoked.stdout + ver_revoked.stderr)
+
+
+class TestVerifyBundleJsonFormat(unittest.TestCase):
+    def _repo_root_and_env(self) -> tuple[Path, dict[str, str]]:
+        quorix_dir = Path(__file__).resolve().parents[1]
+        repo_root = quorix_dir.parent
+        env = dict(os.environ)
+        src_path = str(quorix_dir / "src")
+        env["PYTHONPATH"] = f"{src_path}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_path
+        return repo_root, env
+
+    def _run_verify_json(
+        self,
+        archive: Path,
+        *,
+        keyring_path: Path | None = None,
+        pub_key_path: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        repo_root, env = self._repo_root_and_env()
+        cmd = [
+            sys.executable,
+            "-m",
+            "quorix.cli",
+            "verify-bundle",
+            "--archive",
+            str(archive),
+            "--format",
+            "json",
+        ]
+        if keyring_path is not None:
+            cmd.extend(["--ed25519-keyring", str(keyring_path)])
+        if pub_key_path is not None:
+            cmd.extend(["--ed25519-public-key", str(pub_key_path)])
+        return subprocess.run(
+            cmd,
+            cwd=str(repo_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _init_and_export_ed25519_bundle(
+        self,
+        tmp_path: Path,
+        *,
+        key_id: str = "k-active-1",
+        status: str = "active",
+    ) -> tuple[Path, Path]:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        repo_root, env = self._repo_root_and_env()
+        run_dir = tmp_path / "run"
+        archive = tmp_path / "bundle.tar.gz"
+        priv_path = tmp_path / "ed25519.key"
+        pub_path = tmp_path / "ed25519.pub"
+        keyring_path = tmp_path / "keyring.json"
+
+        priv = Ed25519PrivateKey.generate()
+        priv_pem = priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        pub_pem = priv.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        priv_path.write_bytes(priv_pem)
+        pub_path.write_bytes(pub_pem)
+
+        keyring_payload = {
+            "keys": [
+                {
+                    "key_id": key_id,
+                    "status": status,
+                    "public_key_pem": pub_pem.decode("utf-8"),
+                }
+            ]
+        }
+        keyring_path.write_text(json.dumps(keyring_payload), encoding="utf-8")
+
+        obs = [
+            ModelObservation("ocr", "paddle", "primary", {"total": 42.0}, 0.95),
+            ModelObservation("llm", "gemini", "verifier", {"total": 42.0}, 0.94),
+        ]
+        finalize_extraction_run(run_dir, "doc-json", obs, rule_checks={"ok": "PASS"})
+
+        export_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "quorix.cli",
+                "export-bundle",
+                "--dir",
+                str(run_dir),
+                "--out",
+                str(archive),
+                "--ed25519-private-key",
+                str(priv_path),
+                "--ed25519-key-id",
+                key_id,
+            ],
+            cwd=str(repo_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(export_proc.returncode, 0, msg=export_proc.stderr or export_proc.stdout)
+        return archive, keyring_path
+
+    def test_verify_bundle_json_valid_ed25519(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            archive, keyring_path = self._init_and_export_ed25519_bundle(tmp_path, status="active")
+
+            proc = self._run_verify_json(archive, keyring_path=keyring_path)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+            payload = json.loads(proc.stdout)
+            self.assertIs(payload["valid"], True)
+            self.assertEqual(payload["archive"], str(archive))
+            self.assertEqual(payload["errors"], [])
+
+    def test_verify_bundle_json_revoked_key_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            archive, keyring_path = self._init_and_export_ed25519_bundle(tmp_path, status="revoked")
+
+            proc = self._run_verify_json(archive, keyring_path=keyring_path)
+            self.assertNotEqual(proc.returncode, 0)
+
+            payload = json.loads(proc.stdout)
+            self.assertIs(payload["valid"], False)
+            self.assertEqual(payload["archive"], str(archive))
+            self.assertTrue(len(payload["errors"]) > 0)
+
+    def test_verify_bundle_json_tampered_archive_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            archive, keyring_path = self._init_and_export_ed25519_bundle(tmp_path, status="active")
+
+            extract_dir = tmp_path / "extracted"
+            with tarfile.open(archive, "r:gz") as tf:
+                tf.extractall(extract_dir)
+
+            targets = sorted(p for p in extract_dir.rglob("events.jsonl") if p.is_file())
+            self.assertTrue(targets, "events.jsonl introuvable dans l'archive extraite")
+            targets[0].write_text(
+                targets[0].read_text(encoding="utf-8") + "\n{\"tamper\":true}\n",
+                encoding="utf-8",
+            )
+
+            tampered_archive = tmp_path / "tampered.tar.gz"
+            with tarfile.open(tampered_archive, "w:gz") as tf:
+                for child in sorted(extract_dir.iterdir()):
+                    tf.add(child, arcname=child.name)
+
+            proc = self._run_verify_json(tampered_archive, keyring_path=keyring_path)
+            self.assertNotEqual(proc.returncode, 0)
+
+            payload = json.loads(proc.stdout)
+            self.assertIs(payload["valid"], False)
+            self.assertEqual(payload["archive"], str(tampered_archive))
+            self.assertTrue(len(payload["errors"]) > 0)
