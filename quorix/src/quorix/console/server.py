@@ -18,6 +18,89 @@ class ConsoleConfig:
     port: int = 8765
 
 
+_CONSOLE_HTML = """<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <title>Quorix Console (lecture seule)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 960px; color: #111; }
+    table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
+    th, td { border: 1px solid #ddd; padding: 0.5rem 0.75rem; text-align: left; }
+    button { cursor: pointer; padding: 0.3rem 0.6rem; margin-right: 0.25rem; }
+    .ok { color: #0a6; font-weight: 600; }
+    .err { color: #c00; font-weight: 600; }
+    pre { background: #f5f5f5; padding: 1rem; overflow: auto; border-radius: 6px; }
+    .timeline { list-style: none; padding: 0; margin: 0.75rem 0 1.25rem 0; border-left: 3px solid #ddd; }
+    .timeline li { padding: 0.45rem 0 0.45rem 1rem; }
+    .badge { display: inline-block; padding: 0.1rem 0.45rem; border-radius: 4px; background: #eef2ff; color: #1e3a8a; font-weight: 600; margin-right: 0.4rem; }
+    .meta { color: #555; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>Quorix Console — lecture seule</h1>
+  <p>Périmètre : runs inspectés sans mutation.</p>
+  <button type="button" onclick="loadRuns()">Rafraîchir</button>
+  <table>
+    <thead><tr><th>Run</th><th>manifest.json</th><th>events.jsonl</th><th>Actions</th></tr></thead>
+    <tbody id="runs-body"></tbody>
+  </table>
+  <div id="timeline-section" style="display:none;">
+    <h2>Chronologie des événements</h2>
+    <ol id="timeline" class="timeline"></ol>
+  </div>
+  <h2>Résultat</h2>
+  <pre id="output">Sélectionne un run pour vérifier son intégrité ou inspecter son détail.</pre>
+  <script>
+    async function loadRuns() {
+      const res = await fetch('/api/runs');
+      const data = await res.json();
+      const tbody = document.getElementById('runs-body');
+      tbody.innerHTML = '';
+      for (const r of data.runs || []) {
+        const enc = encodeURIComponent(r.id);
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${r.id}</td><td>${r.has_manifest ? 'oui' : 'non'}</td><td>${r.has_events ? 'oui' : 'non'}</td><td><button onclick="verifyRun('${enc}')">Vérifier</button><button onclick="loadDetail('${enc}')">Détail</button></td>`;
+        tbody.appendChild(tr);
+      }
+    }
+    function renderTimeline(events) {
+      const sec = document.getElementById('timeline-section');
+      const list = document.getElementById('timeline');
+      list.innerHTML = '';
+      if (!Array.isArray(events) || events.length === 0) { sec.style.display = 'none'; return; }
+      events.forEach((ev, idx) => {
+        const li = document.createElement('li');
+        const type = ev.type || ev.event_type || 'EVENT';
+        const ts = ev.timestamp || ev.ts || ev.created_at || '';
+        const ref = ev.hash || ev.id || ev.seq || `#${idx + 1}`;
+        li.innerHTML = `<span class="badge">${type}</span><strong>${ref}</strong>` + (ts ? ` <span class="meta">(${ts})</span>` : '');
+        list.appendChild(li);
+      });
+      sec.style.display = 'block';
+    }
+    async function verifyRun(runId) {
+      document.getElementById('timeline-section').style.display = 'none';
+      const res = await fetch(`/api/verify?run=${runId}`);
+      const data = await res.json();
+      const out = document.getElementById('output');
+      out.className = data.valid ? 'ok' : 'err';
+      out.textContent = JSON.stringify(data, null, 2);
+    }
+    async function loadDetail(runId) {
+      const res = await fetch(`/api/runs/${runId}`);
+      const data = await res.json();
+      renderTimeline(res.ok ? data.events : []);
+      const out = document.getElementById('output');
+      out.className = res.ok ? '' : 'err';
+      out.textContent = JSON.stringify(data, null, 2);
+    }
+    loadRuns();
+  </script>
+</body>
+</html>
+"""
+
 def _resolve_within(root: Path, relative_or_name: str) -> Path:
     root_resolved = root.resolve()
     target = (root_resolved / relative_or_name).resolve()
@@ -89,6 +172,20 @@ def _verify_run(runs_dir: Path, run_id: str) -> tuple[int, dict[str, Any]]:
     }
 
 
+
+def _get_run_detail(runs_dir: Path, run_id: str) -> tuple[HTTPStatus, dict[str, Any]]:
+    try:
+        target = _resolve_within(runs_dir, run_id)
+    except ValueError as exc:
+        return HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)}
+    if not target.is_dir():
+        return HTTPStatus.NOT_FOUND, {"error": "Répertoire de run introuvable"}
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8")) if (target / "manifest.json").is_file() else None
+    events = [json.loads(l) for l in (target / "events.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()] if (target / "events.jsonl").is_file() else []
+    report = (target / "report.md").read_text(encoding="utf-8") if (target / "report.md").is_file() else None
+    return HTTPStatus.OK, {"id": target.name, "manifest": manifest, "events": events, "report": report}
+
+
 def make_handler(config: ConsoleConfig) -> type[BaseHTTPRequestHandler]:
     runs_dir = config.runs_dir.resolve()
 
@@ -99,8 +196,27 @@ def make_handler(config: ConsoleConfig) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             query = urllib.parse.parse_qs(parsed.query)
 
+            if parsed.path in ("/", "/index.html"):
+                body = _CONSOLE_HTML.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             if parsed.path == "/api/runs":
                 self._send_json(HTTPStatus.OK, {"runs": _list_runs(runs_dir)})
+                return
+
+            if parsed.path.startswith("/api/runs/"):
+                run_id = urllib.parse.unquote(parsed.path.removeprefix("/api/runs/")).strip()
+                if not run_id:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Identifiant de run requis"})
+                    return
+                status, payload = _get_run_detail(runs_dir, run_id)
+                self._send_json(status, payload)
                 return
 
             if parsed.path == "/api/verify":

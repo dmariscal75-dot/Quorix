@@ -71,5 +71,27 @@ class TestQuorixConsoleServer(unittest.TestCase):
         self.assertEqual(payload["exit_code"], 1)
 
 
+    def test_api_run_detail_ok_not_found_and_traversal(self) -> None:
+        run_dir = self.runs_dir / "run-detail-test"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "manifest.json").write_text('{"run_id":"run-detail-test"}', encoding="utf-8")
+        (run_dir / "events.jsonl").write_text('{"type":"INGEST"}\n{"type":"DECISION"}\n', encoding="utf-8")
+        (run_dir / "report.md").write_text("# Rapport\nOK", encoding="utf-8")
+
+        status_ok, data_ok = self._get_json("/api/runs/run-detail-test")
+        self.assertEqual(status_ok, 200)
+        self.assertEqual(data_ok["id"], "run-detail-test")
+        self.assertEqual(data_ok["manifest"]["run_id"], "run-detail-test")
+        self.assertEqual(len(data_ok["events"]), 2)
+        self.assertIn("Rapport", data_ok["report"])
+
+        status_404, data_404 = self._get_json("/api/runs/run-missing")
+        self.assertEqual(status_404, 404)
+        self.assertIn("error", data_404)
+
+        status_422, data_422 = self._get_json("/api/runs/..%2Foutside")
+        self.assertEqual(status_422, 422)
+        self.assertIn("error", data_422)
+
 if __name__ == "__main__":
     unittest.main()
