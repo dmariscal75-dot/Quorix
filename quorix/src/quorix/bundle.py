@@ -231,6 +231,19 @@ def verify_bundle(
         if errors:
             return BundleVerification(False, errors)
 
+        allowed_files = {"manifest.json", "events.jsonl", "report.md", "bundle.json"}
+        present_files = {
+            path.relative_to(stage).as_posix()
+            for path in stage.rglob("*")
+            if path.is_file()
+        }
+        unexpected_files = sorted(present_files - allowed_files)
+        if unexpected_files:
+            return BundleVerification(
+                False,
+                [f"Fichier inattendu hors manifeste dans le bundle : {name}" for name in unexpected_files],
+            )
+
         bundle_meta = json.loads((stage / "bundle.json").read_text(encoding="utf-8"))
         expected_files = bundle_meta.get("files_sha256", {})
         actual_files = {

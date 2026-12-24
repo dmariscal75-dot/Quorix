@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import subprocess
@@ -765,3 +766,87 @@ class TestVerifyBundleJsonFormat(unittest.TestCase):
             bad_payload = json.loads(bad_proc.stdout)
             self.assertIs(bad_payload["valid"], False)
             self.assertTrue(len(bad_payload["errors"]) > 0)
+
+
+class TestVerifyBundleSecurity(unittest.TestCase):
+    def _build_hmac_bundle(self, tmp_path: Path, secret: str = "secret-rssi-2026") -> Path:
+        run_dir = tmp_path / "run"
+        archive = tmp_path / "valid.tar.gz"
+        obs = [
+            ModelObservation("ocr", "paddle", "primary", {"total": 42.0}, 0.95),
+            ModelObservation("llm", "gemini", "verifier", {"total": 42.0}, 0.94),
+        ]
+        finalize_extraction_run(run_dir, "doc-sec", obs, rule_checks={"ok": "PASS"})
+        export_bundle(run_dir, archive, hmac_secret=secret)
+        return archive
+
+    def _clone_archive_with_extra_member(
+        self,
+        source_archive: Path,
+        dest_archive: Path,
+        member: tarfile.TarInfo,
+        payload: bytes = b"",
+    ) -> None:
+        with tarfile.open(source_archive, "r:gz") as src_tf, tarfile.open(dest_archive, "w:gz") as dst_tf:
+            for item in src_tf.getmembers():
+                if item.isfile():
+                    extracted = src_tf.extractfile(item)
+                    data = extracted.read() if extracted is not None else b""
+                    dst_tf.addfile(item, io.BytesIO(data))
+                else:
+                    dst_tf.addfile(item)
+            dst_tf.addfile(member, io.BytesIO(payload) if member.isfile() else None)
+
+    def test_verify_bundle_rejects_path_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            valid_archive = self._build_hmac_bundle(tmp_path)
+            evil_archive = tmp_path / "traversal.tar.gz"
+
+            info = tarfile.TarInfo("../evil.txt")
+            info.size = len(b"pwn")
+            self._clone_archive_with_extra_member(valid_archive, evil_archive, info, b"pwn")
+
+            res = verify_bundle(evil_archive, hmac_secret="secret-rssi-2026")
+            self.assertFalse(res.valid)
+            self.assertTrue(any("traversal" in e.lower() or "interdit" in e.lower() for e in res.errors), res.errors)
+
+    def test_verify_bundle_rejects_symlink_and_hardlink(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            valid_archive = self._build_hmac_bundle(tmp_path)
+
+            sym_archive = tmp_path / "symlink.tar.gz"
+            sym_info = tarfile.TarInfo("bundle/escape_link")
+            sym_info.type = tarfile.SYMTYPE
+            sym_info.linkname = "/etc/passwd"
+            self._clone_archive_with_extra_member(valid_archive, sym_archive, sym_info)
+
+            sym_res = verify_bundle(sym_archive, hmac_secret="secret-rssi-2026")
+            self.assertFalse(sym_res.valid)
+            self.assertTrue(sym_res.errors)
+
+            lnk_archive = tmp_path / "hardlink.tar.gz"
+            lnk_info = tarfile.TarInfo("bundle/hard_link")
+            lnk_info.type = tarfile.LNKTYPE
+            lnk_info.linkname = "bundle/events.jsonl"
+            self._clone_archive_with_extra_member(valid_archive, lnk_archive, lnk_info)
+
+            lnk_res = verify_bundle(lnk_archive, hmac_secret="secret-rssi-2026")
+            self.assertFalse(lnk_res.valid)
+            self.assertTrue(lnk_res.errors)
+
+    def test_verify_bundle_rejects_unexpected_file_outside_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            valid_archive = self._build_hmac_bundle(tmp_path)
+            extra_archive = tmp_path / "extra_file.tar.gz"
+
+            content = b"unexpected payload"
+            info = tarfile.TarInfo("bundle/rogue.txt")
+            info.size = len(content)
+            self._clone_archive_with_extra_member(valid_archive, extra_archive, info, content)
+
+            res = verify_bundle(extra_archive, hmac_secret="secret-rssi-2026")
+            self.assertFalse(res.valid, f"Un fichier hors manifeste doit être rejeté: {res.errors}")
+            self.assertTrue(res.errors)
