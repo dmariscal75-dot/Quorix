@@ -81,6 +81,14 @@ class TestCliJsonFormat(unittest.TestCase):
         payload_diff = json.loads(proc_diff.stdout)
         self.assertFalse(payload_diff["identical"])
 
+        proc_text_same = self._run_cli("diff", "--left", str(left_dir), "--right", str(right_same), "--format", "text")
+        self.assertEqual(proc_text_same.returncode, 0)
+        self.assertIn("QUORIX DIFF: IDENTICAL", proc_text_same.stdout)
+
+        proc_text_diff = self._run_cli("diff", "--left", str(left_dir), "--right", str(right_diff), "--format", "text")
+        self.assertEqual(proc_text_diff.returncode, 2)
+        self.assertIn("QUORIX DIFF: DIFFERENT", proc_text_diff.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
