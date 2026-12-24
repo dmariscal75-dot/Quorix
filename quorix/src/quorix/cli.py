@@ -26,10 +26,22 @@ def main() -> None:
 
     p_verify = sub.add_parser("verify", help="Vérifie l'intégrité et les politiques d'un run")
     p_verify.add_argument("--dir", required=True)
+    p_verify.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="Format de sortie (text ou json)",
+    )
 
     p_diff = sub.add_parser("diff", help="Compare deux runs Quorix")
     p_diff.add_argument("--left", required=True)
     p_diff.add_argument("--right", required=True)
+    p_diff.add_argument(
+        "--format",
+        choices=("json", "text"),
+        default="json",
+        help="Format de sortie (json ou text)",
+    )
 
     p_report = sub.add_parser("report", help="Génère un rapport d'audit Markdown")
     p_report.add_argument("--dir", required=True)
@@ -63,14 +75,30 @@ def main() -> None:
     elif args.command == "append-event":
         print(json.dumps(append_event(args.dir, args.type, json.loads(args.data)), indent=2, ensure_ascii=False))
     elif args.command == "verify":
-        ok, errors = verify_run(args.dir)
-        print("QUORIX VERIFY: OK" if ok else "QUORIX VERIFY: FAILED")
-        for err in errors:
-            print(f" - {err}")
+        try:
+            ok, errors = verify_run(args.dir)
+        except (OSError, ValueError) as exc:
+            if args.format == "json":
+                print(json.dumps({"valid": False, "dir": str(args.dir), "errors": [str(exc)]}, ensure_ascii=False, sort_keys=True))
+                sys.exit(1)
+            raise
+        if args.format == "json":
+            print(json.dumps({"valid": bool(ok), "dir": str(args.dir), "errors": list(errors)}, ensure_ascii=False, sort_keys=True))
+        else:
+            print("QUORIX VERIFY: OK" if ok else "QUORIX VERIFY: FAILED")
+            for err in errors:
+                print(f" - {err}")
         sys.exit(0 if ok else 1)
     elif args.command == "diff":
         res = diff_runs(args.left, args.right)
-        print(json.dumps(res, indent=2, ensure_ascii=False))
+        if args.format == "json":
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print("QUORIX DIFF: IDENTICAL" if res.get("identical") else "QUORIX DIFF: DIFFERENT")
+            for key in ("added", "removed", "changed"):
+                vals = res.get(key) or []
+                if vals:
+                    print(f" - {key}: {len(vals)}")
         sys.exit(0 if res["identical"] else 2)
     elif args.command == "report":
         print(f"Rapport écrit : {write_report(args.dir, args.out)}" if args.out else render_report(args.dir), end="")
