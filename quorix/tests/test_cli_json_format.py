@@ -58,6 +58,15 @@ class TestCliJsonFormat(unittest.TestCase):
         self.assertFalse(payload_bad["valid"])
         self.assertTrue(len(payload_bad["errors"]) > 0)
 
+        proc_text_ok = self._run_cli("verify", "--dir", str(valid_dir), "--format", "text")
+        self.assertEqual(proc_text_ok.returncode, 1)
+        self.assertIn("QUORIX VERIFY: FAILED", proc_text_ok.stdout)
+
+        clean_dir = self._create_valid_run("run-text-ok")
+        proc_text_clean = self._run_cli("verify", "--dir", str(clean_dir), "--format", "text")
+        self.assertEqual(proc_text_clean.returncode, 0)
+        self.assertIn("QUORIX VERIFY: OK", proc_text_clean.stdout)
+
         # Répertoire absent -> échec fail-closed (code 1) en JSON
         missing_dir = self.base / "missing-run"
         proc_missing = self._run_cli("verify", "--dir", str(missing_dir), "--format", "json")
